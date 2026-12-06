@@ -16,10 +16,14 @@ from .models import (
     FactConflictError,
     FactRecord,
     MissingParameterError,
+    confidence_rank,
     utcnow,
 )
 
 GENESIS = "0" * 64
+
+# 进入待复核清单的置信度下限（含）：rank 低于它的事实写入账本，但要交人工复核。
+REVIEW_CONFIDENCE_RANK = confidence_rank("high")
 
 
 def _record_hash(rec: FactRecord) -> str:
@@ -40,6 +44,7 @@ class TemporalFactStore:
     def __init__(self) -> None:
         self._facts: list[FactRecord] = []
         self._derived: list[DerivedRecord] = []
+        self._review: list[str] = []   # 待复核事实的 fact_id（入账时按置信度判定）
 
     # ---------------- facts ----------------
     def commit(
@@ -84,6 +89,9 @@ class TemporalFactStore:
         )
         rec = rec.model_copy(update={"record_hash": _record_hash(rec)})
         self._facts.append(rec)
+        # 置信度低于 REVIEW_CONFIDENCE_RANK 的事实照常入账，但进待复核清单。
+        if confidence_rank(rec.confidence) < REVIEW_CONFIDENCE_RANK:
+            self._review.append(rec.fact_id)
         return rec
 
     def commit_many(
@@ -94,10 +102,12 @@ class TemporalFactStore:
     ) -> list[FactRecord]:
         """批量入账：任一候选冲突则整批回滚，不留下半批数据。"""
         before = list(self._facts)
+        before_review = list(self._review)
         try:
             return [self.commit(c, recorded_at=recorded_at) for c in candidates]
         except Exception:
             self._facts = before
+            self._review = before_review
             raise
 
     def _visible(self, as_of: date, knowledge_at: datetime) -> list[FactRecord]:
@@ -128,6 +138,15 @@ class TemporalFactStore:
 
     def all_facts(self) -> list[FactRecord]:
         return list(self._facts)
+
+    def pending_review(self) -> list[FactRecord]:
+        """待复核清单：置信度低于 REVIEW_CONFIDENCE_RANK 的事实。
+
+        待复核不等于不可信：这些事实照常入账、照常可查（账本语义不变），
+        只是被标记出来交人工复核。置信度未登记的取值按最低档处理，一并进清单。
+        """
+        ids = set(self._review)
+        return [r for r in self._facts if r.fact_id in ids]
 
     def verify_chain(self) -> bool:
         prev = GENESIS

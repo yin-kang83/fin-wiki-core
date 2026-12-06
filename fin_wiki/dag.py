@@ -78,8 +78,9 @@ class ExecutionEngine:
                 parameters={k: format(v, "f") for k, v in node.params.items()},
                 input_mapping=dict(node.inputs),
             )
-            self.store.record_derived(derived)
-            out = Resolved(value, list(derived.input_fact_ids))
+            # 幂等落账：同一计算重复执行时 store 返回既有记录，不会重复写账
+            derived = self.store.record_derived(derived)
+            out = Resolved(derived.value, list(derived.input_fact_ids))
         else:
             raise ValueError(f"未知节点类型：{node.kind}")
         self._cache[key] = out

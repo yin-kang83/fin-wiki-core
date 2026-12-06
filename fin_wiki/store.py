@@ -36,6 +36,27 @@ def _overlap(a_from: date, a_to: Optional[date], b_from: date, b_to: Optional[da
     return a_from <= b_end and b_from <= a_end
 
 
+def derived_idempotency_key(rec: DerivedRecord) -> str:
+    """派生记录的幂等键：只由「算的是什么」决定，与时钟、落账顺序无关。
+
+    同一节点 + 同一业务时点 + 同一组输入事实 + 同一算子与参数 → 同一个键。
+    computed_at（墙钟）与 derived_id（顺序号）不能进键：它们每次执行都会变，
+    进了键，同一计算每次都会被当成新结果重复落账。
+    """
+    payload = {
+        "key": rec.key,
+        "valid_at": rec.valid_at.isoformat(),
+        "operator": rec.operator,
+        "operator_version": rec.operator_version,
+        "input_fact_ids": list(rec.input_fact_ids),
+        "formula": rec.formula,
+        "parameters": rec.parameters,
+        "input_mapping": rec.input_mapping,
+    }
+    raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
 class TemporalFactStore:
     def __init__(self) -> None:
         self._facts: list[FactRecord] = []
@@ -107,7 +128,18 @@ class TemporalFactStore:
             and r.valid_from <= as_of
             and (r.valid_to is None or r.valid_to >= as_of)
         ]
-        superseded = {r.supersedes for r in self._facts if r.supersedes and r.recorded_at <= knowledge_at}
+        # 一条记录只遮住「被它取代、并且它在该时点确实生效」的旧事实：
+        #   · 取代它的那条当时还没录入（recorded_at > knowledge_at）→ 旧事实仍可见；
+        #   · 取代它的那条在该业务时点不生效（如修订只覆盖 2022）→ 旧事实在其有效期内仍可见。
+        # 否则「2021 年事实 + 2022 年修订」会把 2021 年的事实整个抹掉，早期事实再也查不到。
+        superseded = {
+            r.supersedes
+            for r in self._facts
+            if r.supersedes
+            and r.recorded_at <= knowledge_at
+            and r.valid_from <= as_of
+            and (r.valid_to is None or r.valid_to >= as_of)
+        }
         return [r for r in candidates if r.fact_id not in superseded]
 
     def get(self, entity: str, key: str, *, as_of: date, knowledge_at: Optional[datetime] = None) -> FactRecord:
@@ -141,6 +173,11 @@ class TemporalFactStore:
 
     # ---------------- derived ----------------
     def record_derived(self, derived: DerivedRecord) -> DerivedRecord:
+        """落账派生结果：同一计算（幂等键相同）只落一次账，重复执行返回既有记录。"""
+        key = derived_idempotency_key(derived)
+        for existing in self._derived:
+            if derived_idempotency_key(existing) == key:
+                return existing
         self._derived.append(derived)
         return derived
 

@@ -4,7 +4,7 @@
 边界：
   · 只做**披露事实**抽取，不判断会计处理对错；
   · 抽不到/多年份冲突 → 不猜，抛 MissingParameterError；
-  · 不负责下载年报；下载走现有 scripts/cninfo_fetch.py。
+  · 不负责下载年报；年报文本由调用方自行提供。
 """
 
 from __future__ import annotations
@@ -83,14 +83,6 @@ class AnnualReportDisclosureExtractor:
             snippet = next(h[1] for h in hits if h[0] == year)
             pattern = next(h[2] for h in hits if h[0] == year)
             return AdoptionEvidence("adopted", version, year, snippet, pattern)
-
-        for marker in self.NOT_ADOPTED:
-            idx = norm.find(marker)
-            if idx >= 0:
-                if not self.old_version:
-                    raise MissingParameterError("识别到未执行新租赁准则，但未提供旧版本号")
-                return AdoptionEvidence("not_adopted", self.old_version, None,
-                                        norm[max(0, idx - 40):idx + 60], marker)
         raise MissingParameterError("年报中未识别到新租赁准则采用/未采用披露")
 
 

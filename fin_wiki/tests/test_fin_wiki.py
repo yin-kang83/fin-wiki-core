@@ -35,10 +35,10 @@ def span(text: str = "核心设备价值为1000万元") -> SourceSpan:
 
 
 def candidate(value: str = "1000", valid_from: date = date(2023, 1, 1),
-              valid_to: date | None = None) -> FactCandidate:
+              valid_to: date | None = None, confidence: str = "high") -> FactCandidate:
     return FactCandidate(entity="设备", key="价值", value=Decimal(value),
                          unit="万元", valid_from=valid_from, valid_to=valid_to,
-                         source=span())
+                         source=span(), confidence=confidence)
 
 
 def test_bitemporal_correction_and_chain():
@@ -124,3 +124,47 @@ def test_rulebook_version_and_conflict():
     overlapping = RuleBook([r1, RuleVersion("研发加计", "X", date(2024, 1, 1), None, "x", "x")])
     with pytest.raises(FactConflictError):
         overlapping.resolve("研发加计", as_of=date(2024, 6, 1))
+
+
+def test_low_confidence_fact_enters_pending_review():
+    """置信度不再只是存着：低于 high 的事实进待复核清单。"""
+    store = TemporalFactStore()
+    low = store.commit(candidate("1000", confidence="low"))
+    high = store.commit(FactCandidate(entity="设备", key="负债", value=Decimal("1001"),
+                                      unit="万元", valid_from=date(2023, 1, 1),
+                                      source=span(), confidence="high"))
+    assert low.confidence == "low" and high.confidence == "high"
+    assert [r.fact_id for r in store.pending_review()] == [low.fact_id]
+
+
+def test_default_confidence_is_high_and_needs_no_review():
+    """默认置信度是 high，不进待复核清单（既有入账行为不变）。"""
+    store = TemporalFactStore()
+    rec = store.commit(candidate("1000"))
+    assert rec.confidence == "high"
+    assert store.pending_review() == []
+
+
+def test_unknown_confidence_enters_pending_review_fail_safe():
+    """未登记的置信度取值按最低档处理：宁可进复核，也不当成高置信度采信。"""
+    store = TemporalFactStore()
+    rec = store.commit(candidate("1000", confidence="未登记档位"))
+    assert [r.fact_id for r in store.pending_review()] == [rec.fact_id]
+
+
+def test_pending_review_does_not_change_ledger_semantics():
+    """待复核只是标记：事实照常入账、照常可查、哈希链照常成立。"""
+    store = TemporalFactStore()
+    rec = store.commit(candidate("1000", confidence="low"))
+    assert store.value("设备", "价值", as_of=date(2023, 6, 1)) == Decimal("1000")
+    assert store.all_facts() == [rec]
+    assert store.verify_chain()
+
+
+def test_commit_many_rollback_also_clears_pending_review():
+    """批量回滚时待复核清单一并回滚，不留半批数据。"""
+    store = TemporalFactStore()
+    with pytest.raises(FactConflictError):
+        store.commit_many([candidate("1000", confidence="low"), candidate("1100")])
+    assert store.all_facts() == []
+    assert store.pending_review() == []

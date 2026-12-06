@@ -3,10 +3,14 @@
 
 from __future__ import annotations
 
+import ast
+import re
 from datetime import date
+from pathlib import Path
 
 import pytest
 
+import fin_wiki.annual_report as annual_report
 from fin_wiki import MissingParameterError, RuleVersion
 from fin_wiki.annual_report import AnnualReportDisclosureExtractor, evaluate_text
 
@@ -76,3 +80,41 @@ def test_subsidiary_2021_does_not_override_company_2019():
 def test_no_disclosure_is_rejected():
     with pytest.raises(MissingParameterError):
         AnnualReportDisclosureExtractor({2021: "2021"}).extract("本报告不涉及租赁准则。")
+
+
+def test_not_adopted_marker_with_old_version_still_returns_not_adopted():
+    """回归：删掉不可达的重复分支后，明确“未执行”仍优先返回 not_adopted。"""
+    ev = AnnualReportDisclosureExtractor({2021: "2021"}, old_version="2018").extract(
+        "本公司未执行新租赁准则，仍按原租赁准则核算。"
+    )
+    assert ev.status == "not_adopted"
+    assert ev.version == "2018"
+    assert ev.adopted_year is None
+
+
+def test_no_adoption_year_and_no_marker_raises_missing_parameter():
+    """回归：既无采用年份也无未采用标记 → MissingParameterError。"""
+    with pytest.raises(MissingParameterError):
+        AnnualReportDisclosureExtractor({2021: "2021"}).extract("本报告不涉及租赁准则。")
+
+
+def test_extract_keeps_only_one_not_adopted_branch():
+    """回归：extract() 里只允许有一处 NOT_ADOPTED 分支（原先第 2 处是不可达死代码）。"""
+    tree = ast.parse(Path(annual_report.__file__).read_text(encoding="utf-8"))
+    loops = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.For)
+        and isinstance(node.iter, ast.Attribute)
+        and node.iter.attr == "NOT_ADOPTED"
+    ]
+    assert len(loops) == 1
+
+
+def test_module_docstring_has_no_dangling_script_reference():
+    """回归：模块 docstring 不得承诺仓库里不存在的脚本。"""
+    doc = annual_report.__doc__ or ""
+    assert "不负责下载年报" in doc
+    repo_root = Path(__file__).resolve().parents[2]
+    for ref in re.findall(r"scripts/[A-Za-z0-9_./-]+[.]py", doc):
+        assert (repo_root / ref).exists(), f"docstring 引用了仓库内不存在的脚本：{ref}"

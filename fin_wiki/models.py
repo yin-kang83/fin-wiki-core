@@ -34,6 +34,16 @@ class CitationError(FinWikiError):
     pass
 
 
+# 置信度档位（从低到高）。未登记的取值按最低档处理：
+# 宁可多送一次人工复核，也不把来路不明的置信度当成高置信度直接采信。
+CONFIDENCE_RANK: dict[str, int] = {"low": 1, "medium": 2, "high": 3}
+
+
+def confidence_rank(confidence: str) -> int:
+    """置信度排序：low < medium < high；未登记取值按 0（低于 low）处理。"""
+    return CONFIDENCE_RANK.get(str(confidence or "").strip().lower(), 0)
+
+
 class SourceSpan(BaseModel):
     """原文证据：文档 + 版本 + 字符区间 + 文本。"""
 
@@ -70,6 +80,8 @@ class FactCandidate(BaseModel):
     valid_from: date
     valid_to: Optional[date] = None
     source: SourceSpan
+    # 置信度档位：low / medium / high（未登记取值按最低档处理）。
+    # 账本按它决定是否进待复核清单，见 store.TemporalFactStore.pending_review。
     confidence: str = "high"
 
     @model_validator(mode="after")
